@@ -37,3 +37,6 @@ yarn-error.log*
 # Misc
 .DS_Store
 *.pem
+
+# The clip the ?selftest=1 harness transcribes is a local fixture.
+apps/web/public/_jfk.flac

@@ -18,6 +18,7 @@ import {
   hideBar,
   insertText,
   isDesktop,
+  logNote,
   onHoldKey,
   onToggle,
   showBar,
@@ -30,6 +31,7 @@ import {
   type Stage,
   type Word,
 } from "../lib/engine"
+import { runSelfTest } from "../lib/selftest"
 
 export const Route = createFileRoute("/")({ component: WisprBar })
 
@@ -129,6 +131,7 @@ function WisprBar() {
   const [mode, setMode] = useState<Mode>("notes")
   const [trigger, setTrigger] = useState<Trigger>("hotkey")
   const [stage, setStage] = useState<Stage | null>(null)
+  const [backend, setBackend] = useState("")
   const [stageSeconds, setStageSeconds] = useState(0)
   const [levels, setLevels] = useState<number[]>(() => Array(7).fill(0))
   // The native window only exists while shown, so the bar mounts on demand and
@@ -169,6 +172,16 @@ function WisprBar() {
     stageStartRef.current = Date.now()
     setStage(next)
     setStageSeconds(0)
+  }
+
+  /**
+   * WebView2 hands the runtime a software adapter when it cannot get a real one,
+   * and the same clip then takes tens of seconds. The console keeps the exact
+   * string; the pill only says that it is on CPU.
+   */
+  function reportBackend(note: string) {
+    setBackend(note)
+    void logNote(`engine backend: ${note}`)
   }
 
   function stopLiveTimer() {
@@ -323,11 +336,18 @@ function WisprBar() {
           1000,
       )
       const notes: string[] = []
+      void logNote(
+        `decode ${((result.timings.decode ?? 0) / 1000).toFixed(1)}s at ${result.realtimeFactor.toFixed(2)}× realtime (${backend})`,
+      )
       if (!result.fillerCleanupSkipped) notes.push("fillers removed")
       if (result.speakerCount > 1 && !result.speakerDiarizationSkipped) {
         notes.push(`${result.speakerCount} speakers labeled`)
       }
-      if (seconds > 1) notes.push(`took ${seconds}s`)
+      if (seconds > 10) {
+        notes.push(`${result.realtimeFactor.toFixed(2)}× realtime`)
+      } else if (seconds > 1) {
+        notes.push(`took ${seconds}s`)
+      }
       setMessage(
         result.text.length === 0
           ? "No speech detected"
@@ -422,10 +442,13 @@ function WisprBar() {
       else stopHold = stop
     })
 
-    void preloadEngine(setProgress, enterStage)
+    void preloadEngine(setProgress, enterStage, reportBackend)
       .then(() => {
         if (!disposed && phaseRef.current === "warming") {
           setCurrentPhase("ready", READY_NOTE[triggerRef.current])
+        }
+        if (import.meta.env.DEV && location.search.includes("selftest")) {
+          void runSelfTest()
         }
       })
       .catch(() => {
@@ -450,9 +473,12 @@ function WisprBar() {
   const busy = phase === "thinking"
   const listening = phase === "recording" || phase === "live"
   const locked = listening || busy
+  // A CPU pass is worth naming while it is slow: it is the difference between a
+  // model that is thinking and a machine that has no GPU path for it.
+  const backendTag = backend.includes("CPU") ? " · on CPU" : ""
   const stageNote =
     (busy || phase === "warming") && stage
-      ? `${STAGE_LABEL[stage]} · ${stageSeconds}s`
+      ? `${STAGE_LABEL[stage]} · ${stageSeconds}s${backendTag}`
       : null
 
   useEffect(() => {

@@ -31,6 +31,7 @@ export type EngineRequest = EngineJob & { id: number }
 export type EngineReply =
   | { kind: "stage"; id: number; stage: Stage }
   | { kind: "progress"; id: number; fraction: number }
+  | { kind: "backend"; id: number; backend: string }
   | { kind: "ready"; id: number }
   | { kind: "words"; id: number; words: Word[] }
   | { kind: "result"; id: number; result: EngineResult }

@@ -71,6 +71,32 @@ type WhoInstance = {
 let vozPromise: Promise<VozInstance> | null = null
 let uhmPromise: Promise<UhmInstance> | null = null
 let whoPromise: Promise<WhoInstance> | null = null
+let wasmThreads = 0
+
+/**
+ * The SDK pins the wasm pool to one thread, which is the right call when the
+ * graphs run on a GPU and ruinous when they do not - a machine whose WebGPU
+ * adapter has no `shader-f16` runs the whole encoder on the CPU, and one core of
+ * it took 29.3 seconds over 11 seconds of speech. Eight took 7.1.
+ * `configureOrt` applies the pin inside `Voz.load`, so the property is claimed
+ * before the call, not after.
+ *
+ * The page has to be cross-origin isolated for the threads to exist, which is
+ * what the COOP/COEP headers in `vite.config.ts` and `tauri.conf.json` are for.
+ */
+function claimWasmThreads(ort: { env: { wasm: { numThreads?: number } } }) {
+  const cores =
+    (self as unknown as { navigator?: { hardwareConcurrency?: number } })
+      .navigator?.hardwareConcurrency ?? 4
+  const threads = Math.max(1, Math.min(cores, 8))
+  Object.defineProperty(ort.env.wasm, "numThreads", {
+    configurable: true,
+    get: () => threads,
+    set: () => {},
+  })
+  wasmThreads = threads
+  return threads
+}
 
 /** Models are large; load each once and reuse the instance for every dictation. */
 function getVoz(
@@ -79,8 +105,14 @@ function getVoz(
 ): Promise<VozInstance> {
   if (!vozPromise) {
     onStage?.("model")
-    vozPromise = import("@desert-ant-labs/voz")
-      .then((module) => module.Voz.load({ onProgress }))
+    vozPromise = Promise.all([
+      import("onnxruntime-web/webgpu"),
+      import("@desert-ant-labs/voz"),
+    ])
+      .then(([ort, module]) => {
+        claimWasmThreads(ort)
+        return module.Voz.load({ ort, onProgress }) as Promise<VozInstance>
+      })
       .catch((error) => {
         vozPromise = null
         throw error
@@ -155,13 +187,70 @@ function formatBySpeaker(words: Word[]): string {
   return lines.join("\n")
 }
 
+type Adapter = {
+  info?: { vendor?: string; architecture?: string }
+  isFallbackAdapter?: boolean
+  features?: { has: (name: string) => boolean }
+  requestAdapterInfo?: () => Promise<{ vendor?: string; architecture?: string }>
+}
+
+/**
+ * SharedArrayBuffer, and so the threads the wasm runtime needs, only exist on a
+ * cross-origin isolated page. Whether that happened is worth knowing whenever the
+ * answer is the CPU.
+ */
+function isolationNote() {
+  return (self as unknown as { crossOriginIsolated?: boolean })
+    .crossOriginIsolated
+    ? ", isolated"
+    : ", not isolated"
+}
+
+/**
+ * What Voz is really running on. `bestProvider()` in the SDK picks the execution
+ * provider with one test — an adapter that reports `shader-f16` — so the same
+ * test is what decides between a GPU pass and a single-threaded wasm one, which
+ * is the difference between a second and a minute.
+ */
+async function describeBackend(): Promise<string> {
+  const gpu = (
+    self as unknown as {
+      navigator?: {
+        gpu?: { requestAdapter: (o?: unknown) => Promise<Adapter | null> }
+      }
+    }
+  ).navigator?.gpu
+  if (!gpu) return `no WebGPU, running on CPU${isolationNote()}`
+  try {
+    const adapter = await gpu.requestAdapter({
+      powerPreference: "high-performance",
+    })
+    if (!adapter) return `WebGPU refused, running on CPU${isolationNote()}`
+    const info = adapter.info ?? (await adapter.requestAdapterInfo?.())
+    const label = info?.architecture || info?.vendor || "adapter"
+    if (adapter.isFallbackAdapter) {
+      return `WebGPU software (${label}), running on CPU${isolationNote()}`
+    }
+    return adapter.features?.has("shader-f16")
+      ? `WebGPU (${label})`
+      : `WebGPU (${label}) without f16, running on CPU${isolationNote()}`
+  } catch {
+    return "WebGPU query failed"
+  }
+}
+
 async function runPreload(id: number) {
   post({ kind: "stage", id, stage: "model" })
+  const backend = await describeBackend()
+  post({ kind: "backend", id, backend })
   const voz = await getVoz(
     (fraction) => post({ kind: "progress", id, fraction }),
     (stage) => post({ kind: "stage", id, stage }),
   )
   void voz
+  if (backend.includes("CPU") && wasmThreads > 1) {
+    post({ kind: "backend", id, backend: `${backend}, ${wasmThreads} threads` })
+  }
   post({ kind: "progress", id, fraction: 1 })
   post({ kind: "stage", id, stage: "extras" })
   // Uhm and Who only post-process, so a slow download must not delay readiness.
@@ -202,61 +291,75 @@ async function runFull(id: number, samples: Float32Array, sampleRate: number) {
     { samples, sampleRate },
     { onProgress: (fraction) => post({ kind: "progress", id, fraction }) },
   )
-  timings.decode = Date.now() - decodeStart
+  const decodeMs = Date.now() - decodeStart
+  timings.decode = decodeMs
   const words: Word[] = result.words ?? []
   const audioSeconds = result.duration ?? samples.length / sampleRate
+  // Seconds of audio per second of wall clock, which is how Voz reports it, so
+  // under 1 means the pass is slower than the speech took to say.
   const realtimeFactor =
     result.realtimeFactor ??
-    (audioSeconds > 0 ? timings.decode! / 1000 / audioSeconds : 0)
+    (decodeMs > 0 ? audioSeconds / (decodeMs / 1000) : 0)
+
+  // Filler and speaker cleanup are two more models on the same CPU. Once the
+  // encoder cannot beat realtime, each of them spends its whole timeout to buy
+  // back a second or two of tidying, so they only run on a machine that can.
+  const affordExtras = realtimeFactor >= 1
 
   let cleanedWords = words
   let fillers = 0
-  let fillerCleanupSkipped = false
-
-  const fillerStart = Date.now()
-  stage("fillers")
-  try {
-    const uhm = await withTimeout("fillers", getUhm())
-    const detected = await withTimeout(
-      "fillers",
-      uhm.detect(samples, sampleRate, { bias: "precision", words }),
-    )
-    if (Array.isArray(detected.words) && detected.words.length > 0) {
-      cleanedWords = detected.words
-    }
-    fillers = detected.fillers?.length ?? 0
-  } catch (error) {
-    // A failed filler pass must never lose the transcript.
-    fillerCleanupSkipped = true
-    console.warn("Uhm filler cleanup was skipped:", error)
-  } finally {
-    timings.fillers = Date.now() - fillerStart
-  }
-
-  const speakerStart = Date.now()
-  stage("speakers")
+  let fillerCleanupSkipped = !affordExtras
   let speakerCount = 1
-  let speakerDiarizationSkipped = false
-  let labeledWords = cleanedWords
+  let speakerDiarizationSkipped = !affordExtras
+  let labeledWords = words
 
-  try {
-    const who = await withTimeout(
-      "speakers",
-      getWho(() => {}),
-    )
-    const diarization = await withTimeout(
-      "speakers",
-      who.diarize({ samples, sampleRate }),
-    )
-    speakerCount = diarization.speakerCount || 1
-    if (speakerCount > 1) {
-      labeledWords = labelSpeakers(cleanedWords, diarization.turns)
+  if (affordExtras) {
+    const fillerStart = Date.now()
+    stage("fillers")
+    try {
+      const uhm = await withTimeout("fillers", getUhm())
+      const detected = await withTimeout(
+        "fillers",
+        uhm.detect(samples, sampleRate, { bias: "precision", words }),
+      )
+      if (Array.isArray(detected.words) && detected.words.length > 0) {
+        cleanedWords = detected.words
+      }
+      fillers = detected.fillers?.length ?? 0
+    } catch (error) {
+      // A failed filler pass must never lose the transcript.
+      fillerCleanupSkipped = true
+      console.warn("Uhm filler cleanup was skipped:", error)
+    } finally {
+      timings.fillers = Date.now() - fillerStart
     }
-  } catch (error) {
-    speakerDiarizationSkipped = true
-    console.warn("Who speaker labeling was skipped:", error)
-  } finally {
-    timings.speakers = Date.now() - speakerStart
+
+    const speakerStart = Date.now()
+    stage("speakers")
+    labeledWords = cleanedWords
+    try {
+      const who = await withTimeout(
+        "speakers",
+        getWho(() => {}),
+      )
+      const diarization = await withTimeout(
+        "speakers",
+        who.diarize({ samples, sampleRate }),
+      )
+      speakerCount = diarization.speakerCount || 1
+      if (speakerCount > 1) {
+        labeledWords = labelSpeakers(cleanedWords, diarization.turns)
+      }
+    } catch (error) {
+      speakerDiarizationSkipped = true
+      console.warn("Who speaker labeling was skipped:", error)
+    } finally {
+      timings.speakers = Date.now() - speakerStart
+    }
+  } else {
+    console.warn(
+      `Uhm and Who were skipped: the encoder ran at ${realtimeFactor.toFixed(2)}x realtime`,
+    )
   }
 
   const plainText = (

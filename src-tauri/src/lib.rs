@@ -9,7 +9,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![show_bar, hide_bar, insert_text])
+        .invoke_handler(tauri::generate_handler![show_bar, hide_bar, insert_text, log_note])
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -54,6 +54,13 @@ fn show_bar(window: tauri::Window, focus: Option<bool>) {
 #[tauri::command]
 fn hide_bar(window: tauri::Window) {
     let _ = window.hide();
+}
+
+/// The overlay window is hidden while the models warm up, so the webview's own
+/// numbers only reach a terminal by coming through here.
+#[tauri::command]
+fn log_note(note: String) {
+    log::info!("[wispr] {note}");
 }
 
 /// Types the finished transcript into whichever field had focus before the

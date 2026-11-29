@@ -42,6 +42,16 @@ export async function insertText(text: string): Promise<void> {
   await invoke("insert_text", { text })
 }
 
+/**
+ * Writes a line to the dev console through the Rust log plugin, which is the
+ * only way to read timings from the hidden overlay window. The plugin is
+ * registered in debug builds, so a release build ignores the call.
+ */
+export async function logNote(note: string): Promise<void> {
+  console.log(`[wispr] ${note}`)
+  if (isDesktop()) await invoke("log_note", { note }).catch(() => {})
+}
+
 export async function copyText(text: string): Promise<void> {
   if (isDesktop()) {
     await writeText(text)

@@ -13,6 +13,7 @@ export type { EngineResult, Stage, Word } from "./engine-protocol"
 type Handlers = {
   onProgress?: (fraction: number) => void
   onStage?: (stage: Stage) => void
+  onBackend?: (backend: string) => void
 }
 
 type Pending = Handlers & {
@@ -34,6 +35,9 @@ function route(reply: EngineReply) {
       return
     case "progress":
       call.onProgress?.(reply.fraction)
+      return
+    case "backend":
+      call.onBackend?.(reply.backend)
       return
     case "fail":
       pending.delete(reply.id)
@@ -105,8 +109,9 @@ export function cancelEngine(reason = "Transcription cancelled") {
 export function preloadEngine(
   onProgress?: (fraction: number) => void,
   onStage?: (stage: Stage) => void,
+  onBackend?: (backend: string) => void,
 ): Promise<void> {
-  return request<void>({ kind: "preload" }, { onProgress, onStage })
+  return request<void>({ kind: "preload" }, { onProgress, onStage, onBackend })
 }
 
 export function transcribeChunk(
