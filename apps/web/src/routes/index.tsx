@@ -198,7 +198,12 @@ function WisprBar() {
     }
   }
 
-  async function typeFreshWords(words: Word[], offset = 0) {
+  /**
+   * Publishes words decoded from an unfinished recording. Live mode also types
+   * them into the field; recording mode only previews them in the panel, and the
+   * full pass after release replaces the preview with the corrected text.
+   */
+  async function emitWords(words: Word[], offset = 0) {
     if (words.length === 0) return
     const chunk = words
       .map((word) => word.text)
@@ -207,10 +212,12 @@ function WisprBar() {
     if (!chunk) return
 
     const prefix = liveTextRef.current ? " " : ""
-    await insertText(prefix + chunk)
     liveTextRef.current += prefix + chunk
     setTranscript(liveTextRef.current)
     liveEndRef.current = Math.max(...words.map((word) => word.end + offset))
+
+    if (modeRef.current !== "live") return
+    await insertText(prefix + chunk)
 
     // insertText hides the window to return focus to the target field.
     // Re-show it without taking focus so the live indicator stays visible.
@@ -236,10 +243,14 @@ function WisprBar() {
         sampleRate,
         enterStage,
       )
+      // The clip may have been released while this pass ran, and a preview that
+      // arrives after the full decode would overwrite the finished transcript.
+      if (phaseRef.current !== "recording" && phaseRef.current !== "live")
+        return
       const fresh = words.filter(
         (word) => word.start + offset >= liveEndRef.current - 0.08,
       )
-      await typeFreshWords(fresh, offset)
+      await emitWords(fresh, offset)
     } catch (error) {
       console.warn("Live transcription chunk failed:", error)
     } finally {
@@ -247,7 +258,7 @@ function WisprBar() {
     }
   }
 
-  async function insertLiveChunk() {
+  async function decodeLiveChunk() {
     const recorder = recorderRef.current
     if (!recorder) return
     const snapshot = recorder.snapshot()
@@ -266,11 +277,9 @@ function WisprBar() {
     setMessage("")
     setTranscript("")
     setProgress(0)
-    if (selected === "live") {
-      liveEndRef.current = 0
-      liveTextRef.current = ""
-      liveBusyRef.current = false
-    }
+    liveEndRef.current = 0
+    liveTextRef.current = ""
+    liveBusyRef.current = false
     // Holding Right Ctrl means the caret is already where the text belongs, so
     // the bar appears without taking focus and the field keeps the cursor.
     await showBar(triggerRef.current !== "hold")
@@ -288,11 +297,9 @@ function WisprBar() {
         return
       }
 
-      if (selected === "live") {
-        liveTimerRef.current = window.setInterval(() => {
-          void insertLiveChunk()
-        }, 3000)
-      }
+      liveTimerRef.current = window.setInterval(() => {
+        void decodeLiveChunk()
+      }, 3000)
     } catch {
       setCurrentPhase(
         "error",
@@ -572,10 +579,10 @@ function WisprBar() {
             <div className="mb-1 text-[10px] uppercase tracking-wide opacity-50">
               {busy
                 ? "Transcribing"
-                : transcript
-                  ? "Heard"
-                  : listening
-                    ? "Listening"
+                : listening
+                  ? "Listening"
+                  : transcript
+                    ? "Heard"
                     : ""}
             </div>
             <div
