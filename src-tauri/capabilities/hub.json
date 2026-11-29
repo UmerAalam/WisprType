@@ -4,5 +4,5 @@
   "description": "permissions for the hub window, which owns the local database",
   "platforms": ["macOS", "windows", "linux"],
   "windows": ["hub"],
-  "permissions": ["core:default", "sql:default"]
+  "permissions": ["core:default", "sql:default", "sql:allow-execute"]
 }

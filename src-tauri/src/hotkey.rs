@@ -76,8 +76,12 @@ fn install(sender: SyncSender<bool>) {
     unsafe {
         let Ok(_hook) =
             SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) else {
+                // Without this the hold mode would just never fire, silently.
+                log::error!("[wispr] the hold key hook did not install");
                 return;
             };
+
+        log::info!("[wispr] hold key hook listening");
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {}

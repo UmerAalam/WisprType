@@ -20,9 +20,20 @@ async function runSql(
   params: unknown[],
   method: Method,
 ): Promise<{ rows: unknown[] }> {
+  const statement = castLimit(sql)
   return isDesktop()
-    ? runInTauri(sql, params, method)
-    : runInDev(sql, params, method)
+    ? runInTauri(statement, params, method)
+    : runInDev(statement, params, method)
+}
+
+/**
+ * tauri-plugin-sql binds every JSON number as a float, and SQLite rejects a
+ * float in a LIMIT with "datatype mismatch" - so drizzle's `limit ?` needs to
+ * say what it means. Both transports get the same statement, because a query
+ * that only works in one of them is worse than a cast.
+ */
+function castLimit(sql: string): string {
+  return sql.replace(/\blimit \?/gi, "limit cast(? as integer)")
 }
 
 /** `Database` is the module's default export, so only the type is static. */
