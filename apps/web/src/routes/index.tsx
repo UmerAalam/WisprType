@@ -197,7 +197,11 @@ function WisprBar() {
    */
   function reportBackend(note: string) {
     setBackend(note)
-    void logNote(`engine backend: ${note}`)
+    // The worker answers for itself, and Voz picks its decode step from what the
+    // worker can see. If the page has WebNN and the worker does not, that gap is
+    // the reason the encoder is on a CPU.
+    const here = "ml" in navigator ? "page only" : "nowhere"
+    void logNote(`engine backend: ${note} (webnn ${here})`)
   }
 
   function stopLiveTimer() {
