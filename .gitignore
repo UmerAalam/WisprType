@@ -40,3 +40,6 @@ yarn-error.log*
 
 # The clip the ?selftest=1 harness transcribes is a local fixture.
 apps/web/public/_jfk.flac
+
+# The dev server's SQLite file and the recordings it keeps beside it.
+packages/store/.dev-db/

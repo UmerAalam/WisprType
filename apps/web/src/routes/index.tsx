@@ -14,6 +14,11 @@ import { useEffect, useRef, useState, type CSSProperties } from "react"
 
 import { hasSpeech, MicRecorder } from "../lib/audio"
 import {
+  applyCorrections,
+  archiveDictation,
+  refreshCorrections,
+} from "../lib/archive"
+import {
   copyText,
   hideBar,
   insertText,
@@ -101,7 +106,7 @@ const panelVariant: Variants = {
   },
 }
 
-const panelFill: CSSProperties = { backgroundColor: "rgba(13,24,31,0.92)" }
+const panelFill: CSSProperties = { backgroundColor: "rgba(10,10,10,0.92)" }
 
 const closeVariant: Variants = {
   open: {
@@ -307,6 +312,13 @@ function WisprBar() {
         0.6,
       )
       setCurrentPhase("done", "Live mode stopped")
+      void archiveDictation({
+        recording,
+        text: liveTextRef.current,
+        mode: "live",
+        trigger: triggerRef.current,
+        backend,
+      })
       window.setTimeout(() => {
         setBarOpen(false)
         setCurrentPhase("ready", READY_NOTE[triggerRef.current])
@@ -330,7 +342,8 @@ function WisprBar() {
 
     try {
       const result = await transcribe(recording, setProgress, enterStage)
-      setTranscript(result.text)
+      const text = applyCorrections(result.text)
+      setTranscript(text)
       const seconds = Math.round(
         Object.values(result.timings).reduce((sum, ms) => sum + (ms ?? 0), 0) /
           1000,
@@ -349,14 +362,28 @@ function WisprBar() {
         notes.push(`took ${seconds}s`)
       }
       setMessage(
-        result.text.length === 0
+        text.length === 0
           ? "No speech detected"
           : notes.length > 0
             ? `Typed in, ${notes.join(", ")}`
             : "Typed in",
       )
       setCurrentPhase("done")
-      await insertText(result.text)
+      await insertText(text)
+      void archiveDictation({
+        recording,
+        text,
+        mode: modeRef.current,
+        trigger: triggerRef.current,
+        backend,
+        words: result.words,
+        realtimeFactor: result.realtimeFactor,
+        decodeMs: result.timings.decode,
+        fillers: result.fillers,
+        speakerCount: result.speakerCount,
+      })
+      // Whatever the hub changed since this dictation started applies to the next.
+      void refreshCorrections()
 
       window.setTimeout(() => {
         setBarOpen(false)
@@ -441,6 +468,10 @@ function WisprBar() {
       if (disposed) stop()
       else stopHold = stop
     })
+
+    // Cached before the first dictation so correcting a transcript never waits
+    // on the database while the user is waiting to be typed into.
+    void refreshCorrections()
 
     void preloadEngine(setProgress, enterStage, reportBackend)
       .then(() => {
@@ -549,7 +580,7 @@ function WisprBar() {
               initial="closed"
               animate="open"
               exit="closed"
-              className={`card !flex-row !rounded-full w-full max-w-[380px] items-center gap-2 border bg-[linear-gradient(135deg,rgba(23,38,47,0.94),rgba(13,24,31,0.96))] p-2 shadow-none backdrop-blur-xl ${
+              className={`card !flex-row !rounded-full w-full max-w-[380px] items-center gap-2 border bg-[linear-gradient(135deg,rgba(22,22,22,0.94),rgba(10,10,10,0.96))] p-2 shadow-none backdrop-blur-xl ${
                 listening
                   ? "border-2 border-error/70"
                   : phase === "thinking"

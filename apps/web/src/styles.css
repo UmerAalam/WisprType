@@ -2,9 +2,25 @@
 @import "tailwindcss";
 @plugin "daisyui";
 
+/* daisyUI's dark theme is blue-grey with an indigo primary; the hub is a
+   neutral black/white scale, and these two windows sit side by side. */
+[data-theme="dark"] {
+  --color-base-100: #0a0a0a;
+  --color-base-200: #171717;
+  --color-base-300: #262626;
+  --color-base-content: #fafafa;
+  --color-primary: #fafafa;
+  --color-primary-content: #0a0a0a;
+}
+
 :root {
   color-scheme: dark;
-  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  font-family:
+    "Inter",
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    sans-serif;
 }
 
 html,

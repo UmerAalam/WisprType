@@ -1,0 +1,69 @@
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap");
+@import "tailwindcss";
+@plugin "daisyui";
+
+:root,
+[data-theme="dark"] {
+  --app-bg: #0a0a0a;
+  --surface: #101010;
+  --surface-2: #171717;
+  --line: rgba(255, 255, 255, 0.09);
+  --ink: #fafafa;
+  --muted: #a3a3a3;
+  --accent: #fafafa;
+}
+
+[data-theme="light"] {
+  --app-bg: #f2f5f7;
+  --surface: #ffffff;
+  --surface-2: #f7fafb;
+  --line: rgba(13, 24, 31, 0.1);
+  --ink: #0d181f;
+  --muted: #5f7280;
+  --accent: #0067c3;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--app-bg);
+  color: var(--ink);
+  font-family:
+    "Inter",
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.surface {
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.surface-2 {
+  background: var(--surface-2);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}

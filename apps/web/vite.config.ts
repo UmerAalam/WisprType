@@ -5,6 +5,7 @@ import { tanstackStart } from "@tanstack/react-start/plugin/vite"
 
 import viteReact from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
+import { devDatabase } from "@repo/store/node"
 
 /**
  * SharedArrayBuffer, and so the threaded wasm runtime the models fall back to on
@@ -32,6 +33,8 @@ const config = defineConfig({
   worker: { format: "es" },
   plugins: [
     crossOriginIsolated(),
+    // The pill writes recordings here when it is previewed in a plain tab.
+    devDatabase(),
     devtools(),
     tailwindcss(),
     tanstackStart({
