@@ -7,16 +7,16 @@
 //! only makes a non-blocking channel send while another thread does the
 //! emitting.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, SetWindowsHookExW, HHOOK, MSG, WH_KEYBOARD_LL,
+    CallNextHookEx, GetMessageW, HHOOK, MSG, SetWindowsHookExW, WH_KEYBOARD_LL,
 };
 
 const VK_RCONTROL: u32 = 0xA3;
@@ -48,7 +48,9 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         let record = unsafe { &*(lparam.0 as *const RawRecord) };
         if record.vk_code == VK_RCONTROL {
             let released = (record.flags & LLKHF_UP) != 0;
-            let sender = SENDER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let sender = SENDER
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
 
             if released {
                 if HELD.swap(false, Ordering::SeqCst) {
@@ -74,12 +76,11 @@ fn install(sender: SyncSender<bool>) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender);
 
     unsafe {
-        let Ok(_hook) =
-            SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) else {
-                // Without this the hold mode would just never fire, silently.
-                log::error!("[wispr] the hold key hook did not install");
-                return;
-            };
+        let Ok(_hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) else {
+            // Without this the hold mode would just never fire, silently.
+            log::error!("[wispr] the hold key hook did not install");
+            return;
+        };
 
         log::info!("[wispr] hold key hook listening");
 

@@ -3,6 +3,8 @@ use enigo::Keyboard;
 use tauri::{Emitter, Manager};
 
 #[cfg(windows)]
+mod focus;
+#[cfg(windows)]
 mod hotkey;
 
 include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
@@ -24,11 +26,7 @@ fn sql_migrations() -> Vec<tauri_plugin_sql::Migration> {
 /// is what keeps `frontendDist` a single directory.
 fn hub_url() -> tauri::WebviewUrl {
     if cfg!(debug_assertions) {
-        tauri::WebviewUrl::External(
-            "http://localhost:3001/hub/"
-                .parse()
-                .expect("hub dev url"),
-        )
+        tauri::WebviewUrl::External("http://localhost:3001/hub/".parse().expect("hub dev url"))
     } else {
         tauri::WebviewUrl::App("hub/index.html".into())
     }
@@ -127,8 +125,17 @@ fn bar(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
 #[tauri::command]
 fn show_bar(app: tauri::AppHandle, focus: Option<bool>) -> Result<(), String> {
     let window = bar(&app)?;
+    let take_focus = focus.unwrap_or(true);
+
+    #[cfg(windows)]
+    if take_focus {
+        if let Ok(own) = window.hwnd() {
+            focus::capture(own.0 as isize);
+        }
+    }
+
     let _ = window.show();
-    if focus.unwrap_or(true) {
+    if take_focus {
         let _ = window.set_focus();
     }
     Ok(())
@@ -231,10 +238,14 @@ fn delete_recording(app: tauri::AppHandle, name: String) -> Result<(), String> {
     }
 }
 
-/// Types the finished transcript into whichever field had focus before the
-/// bar opened. The window is hidden first so focus returns to that field.
+/// Types the finished transcript into whichever field had focus before the bar
+/// opened. Hiding the window is what frees the caret, but it does not say where
+/// the caret goes, so the saved window is reactivated first.
 #[tauri::command]
 fn insert_text(text: String, window: tauri::Window) -> Result<(), String> {
+    #[cfg(windows)]
+    focus::release();
+
     let _ = window.hide();
 
     tauri::async_runtime::spawn_blocking(move || {

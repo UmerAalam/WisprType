@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 
+import { describeError } from "@repo/store"
+
 /**
  * Reads are cheap and this data only changes through the hub or the pill, so a
  * view refreshes on mount, on demand, and when the window regains focus, rather
@@ -27,9 +29,7 @@ export function useQuery<T>(load: () => Promise<T>): {
         setError("")
       })
       .catch((cause: unknown) => {
-        if (alive.current) {
-          setError(cause instanceof Error ? cause.message : String(cause))
-        }
+        if (alive.current) setError(describeError(cause))
       })
       .finally(() => {
         if (alive.current) setLoading(false)

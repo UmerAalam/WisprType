@@ -1,6 +1,7 @@
 import {
   applyDictionary,
   audioFileName,
+  describeError,
   encodeWav,
   getSetting,
   listDictionary,
@@ -28,7 +29,7 @@ export async function refreshCorrections(): Promise<void> {
     corrections = await listDictionary()
   } catch (error) {
     // A missing database means no corrections, not a failed dictation.
-    void logNote(`dictionary unread: ${message(error)}`)
+    void logNote(`dictionary unread: ${describeError(error)}`)
   }
 }
 
@@ -75,10 +76,6 @@ export async function archiveDictation(input: {
     })
     void logNote(`stored dictation: ${input.text.slice(0, 48)}`)
   } catch (error) {
-    void logNote(`dictation not stored: ${message(error)}`)
+    void logNote(`dictation not stored: ${describeError(error)}`)
   }
-}
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }

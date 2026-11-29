@@ -1,4 +1,5 @@
 export { store, type Store } from "./client"
+export { describeError } from "./errors"
 export { isDesktop } from "./env"
 export * from "./queries"
 export {

@@ -271,7 +271,9 @@ function WisprBar() {
       liveTextRef.current = ""
       liveBusyRef.current = false
     }
-    await showBar()
+    // Holding Right Ctrl means the caret is already where the text belongs, so
+    // the bar appears without taking focus and the field keeps the cursor.
+    await showBar(triggerRef.current !== "hold")
     setBarOpen(true)
 
     try {
@@ -435,11 +437,13 @@ function WisprBar() {
 
   // Assign on every render so the global shortcut always sees current state.
   toggleRef.current = () => {
+    void logNote(`toggle while ${phaseRef.current}`)
     void toggle()
   }
 
   // Hold to talk: record while Right Ctrl is down, transcribe on release.
   holdRef.current = (down) => {
+    void logNote(`hold ${down ? "down" : "up"} while ${phaseRef.current}`)
     if (triggerRef.current !== "hold") return
     const current = phaseRef.current
 
