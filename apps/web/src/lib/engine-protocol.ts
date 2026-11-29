@@ -25,6 +25,15 @@ export type EngineJob =
   | { kind: "preload" }
   | { kind: "chunk"; samples: Float32Array; sampleRate: number }
   | { kind: "full"; samples: Float32Array; sampleRate: number }
+  | {
+      /** Words already decoded while the user was still talking, tidied and
+       *  formatted without a second pass over the audio. */
+      kind: "polish"
+      samples: Float32Array
+      sampleRate: number
+      words: Word[]
+      realtimeFactor: number
+    }
 
 export type EngineRequest = EngineJob & { id: number }
 

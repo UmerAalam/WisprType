@@ -197,13 +197,13 @@ type Adapter = {
 /**
  * SharedArrayBuffer, and so the threads the wasm runtime needs, only exist on a
  * cross-origin isolated page. Whether that happened is worth knowing whenever the
- * answer is the CPU.
+ * answer is the CPU, alongside WebNN, which is the other way out of it.
  */
 function isolationNote() {
-  return (self as unknown as { crossOriginIsolated?: boolean })
+  const isolated = (self as unknown as { crossOriginIsolated?: boolean })
     .crossOriginIsolated
-    ? ", isolated"
-    : ", not isolated"
+  const ml = (self as unknown as { navigator?: { ml?: unknown } }).navigator?.ml
+  return `${isolated ? ", isolated" : ", not isolated"}, webnn ${ml ? "available" : "absent"}`
 }
 
 /**
@@ -301,9 +301,34 @@ async function runFull(id: number, samples: Float32Array, sampleRate: number) {
     result.realtimeFactor ??
     (decodeMs > 0 ? audioSeconds / (decodeMs / 1000) : 0)
 
-  // Filler and speaker cleanup are two more models on the same CPU. Once the
-  // encoder cannot beat realtime, each of them spends its whole timeout to buy
-  // back a second or two of tidying, so they only run on a machine that can.
+  const payload = await tidy(
+    id,
+    samples,
+    sampleRate,
+    words,
+    result.text,
+    timings,
+    realtimeFactor,
+  )
+  post({ kind: "result", id, result: payload })
+}
+
+/**
+ * Filler removal and speaker labels, which are two more models over audio the
+ * encoder has already read. `realtimeFactor` decides whether the machine can
+ * afford them: once the encoder cannot beat realtime, each of them spends its
+ * whole timeout to buy back a second or two of tidying.
+ */
+async function tidy(
+  id: number,
+  samples: Float32Array,
+  sampleRate: number,
+  words: Word[],
+  rawText: string,
+  timings: Partial<Record<Stage, number>>,
+  realtimeFactor: number,
+): Promise<EngineResult> {
+  const stage = (next: Stage) => post({ kind: "stage", id, stage: next })
   const affordExtras = realtimeFactor >= 1
 
   let cleanedWords = words
@@ -365,7 +390,7 @@ async function runFull(id: number, samples: Float32Array, sampleRate: number) {
   const plainText = (
     labeledWords.length > 0
       ? labeledWords.map((word) => word.text).join(" ")
-      : result.text
+      : rawText
   ).trim()
 
   const text =
@@ -373,7 +398,7 @@ async function runFull(id: number, samples: Float32Array, sampleRate: number) {
       ? formatBySpeaker(labeledWords)
       : plainText
 
-  const payload: EngineResult = {
+  return {
     text,
     words: labeledWords,
     fillers,
@@ -383,6 +408,31 @@ async function runFull(id: number, samples: Float32Array, sampleRate: number) {
     timings,
     realtimeFactor,
   }
+}
+
+/**
+ * Finishes a recording whose words arrived while the key was still held. The
+ * encoder has seen this audio already, so running it again would spend the whole
+ * clip's decode time after the release - the exact wait the streamed passes exist
+ * to remove.
+ */
+async function runPolish(
+  id: number,
+  samples: Float32Array,
+  sampleRate: number,
+  words: Word[],
+  realtimeFactor: number,
+) {
+  const timings: Partial<Record<Stage, number>> = {}
+  const payload = await tidy(
+    id,
+    samples,
+    sampleRate,
+    words,
+    words.map((word) => word.text).join(" "),
+    timings,
+    realtimeFactor,
+  )
   post({ kind: "result", id, result: payload })
 }
 
@@ -399,7 +449,16 @@ ctx.onmessage = (event) => {
       ? () => runPreload(request.id)
       : request.kind === "chunk"
         ? () => runChunk(request.id, request.samples, request.sampleRate)
-        : () => runFull(request.id, request.samples, request.sampleRate)
+        : request.kind === "polish"
+          ? () =>
+              runPolish(
+                request.id,
+                request.samples,
+                request.sampleRate,
+                request.words,
+                request.realtimeFactor,
+              )
+          : () => runFull(request.id, request.samples, request.sampleRate)
 
   queue = queue.then(run, run).catch((error: unknown) => {
     const detail = error instanceof Error ? error.message : String(error)

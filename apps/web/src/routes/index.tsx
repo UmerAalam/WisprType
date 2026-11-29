@@ -13,7 +13,7 @@ import { AnimatePresence, motion, type Variants } from "motion/react"
 import { useEffect, useRef, useState, type CSSProperties } from "react"
 import { getSetting, setSetting } from "@repo/store"
 
-import { hasSpeech, MicRecorder } from "../lib/audio"
+import { hasSpeech, MicRecorder, type Recording } from "../lib/audio"
 import {
   applyCorrections,
   archiveDictation,
@@ -31,9 +31,11 @@ import {
 } from "../lib/desktop"
 import {
   cancelEngine,
+  polishWords,
   preloadEngine,
   transcribe,
   transcribeChunk,
+  type EngineResult,
   type Stage,
   type Word,
 } from "../lib/engine"
@@ -154,6 +156,13 @@ function WisprBar() {
   const liveBusyRef = useRef(false)
   const liveEndRef = useRef(0)
   const liveTextRef = useRef("")
+  /** Words with timestamps already lifted into whole-recording time, so a
+   *  release can finish from what the streamed passes decoded. */
+  const liveWordsRef = useRef<Word[]>([])
+  /** The tail pass in flight, which a release has to wait for rather than drop. */
+  const livePassRef = useRef<Promise<void>>(Promise.resolve())
+  /** Audio seconds against wall clock seconds, for the streamed passes. */
+  const liveCostRef = useRef({ audio: 0, wall: 0 })
   const stageStartRef = useRef(0)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const cancelledRef = useRef(false)
@@ -205,7 +214,12 @@ function WisprBar() {
    */
   async function emitWords(words: Word[], offset = 0) {
     if (words.length === 0) return
-    const chunk = words
+    const absolute = words.map((word) => ({
+      ...word,
+      start: word.start + offset,
+      end: word.end + offset,
+    }))
+    const chunk = absolute
       .map((word) => word.text)
       .join(" ")
       .trim()
@@ -214,7 +228,11 @@ function WisprBar() {
     const prefix = liveTextRef.current ? " " : ""
     liveTextRef.current += prefix + chunk
     setTranscript(liveTextRef.current)
-    liveEndRef.current = Math.max(...words.map((word) => word.end + offset))
+    liveWordsRef.current.push(...absolute)
+    liveEndRef.current = absolute.reduce(
+      (last, word) => Math.max(last, word.end),
+      liveEndRef.current,
+    )
 
     if (modeRef.current !== "live") return
     await insertText(prefix + chunk)
@@ -227,30 +245,57 @@ function WisprBar() {
   }
 
   /** Decodes only what has not been typed yet, starting `offset` seconds in. */
-  async function typeTail(
+  function typeTail(
     samples: Float32Array,
     sampleRate: number,
     durationSeconds: number,
     minTail = 2,
-  ) {
+  ): Promise<void> {
     const offset = Math.max(0, liveEndRef.current - 0.75)
-    if (durationSeconds < offset + minTail || liveBusyRef.current) return
+    if (durationSeconds < offset + minTail || liveBusyRef.current) {
+      return livePassRef.current
+    }
 
     liveBusyRef.current = true
+    livePassRef.current = decodeTail(
+      samples,
+      sampleRate,
+      offset,
+      durationSeconds - offset,
+    )
+    return livePassRef.current
+  }
+
+  async function decodeTail(
+    samples: Float32Array,
+    sampleRate: number,
+    offset: number,
+    audioSeconds: number,
+  ) {
+    const started = Date.now()
     try {
       const words = await transcribeChunk(
         samples.subarray(Math.floor(offset * sampleRate)),
         sampleRate,
         enterStage,
       )
-      // The clip may have been released while this pass ran, and a preview that
-      // arrives after the full decode would overwrite the finished transcript.
-      if (phaseRef.current !== "recording" && phaseRef.current !== "live")
+      // A dismissed or archived recording must not gain words late, but a
+      // release is different: finish() waits for this pass and needs what it
+      // decoded, so "thinking" still counts.
+      if (
+        phaseRef.current !== "recording" &&
+        phaseRef.current !== "live" &&
+        phaseRef.current !== "thinking"
+      )
         return
       const fresh = words.filter(
         (word) => word.start + offset >= liveEndRef.current - 0.08,
       )
       await emitWords(fresh, offset)
+      liveCostRef.current = {
+        audio: liveCostRef.current.audio + audioSeconds,
+        wall: liveCostRef.current.wall + (Date.now() - started) / 1000,
+      }
     } catch (error) {
       console.warn("Live transcription chunk failed:", error)
     } finally {
@@ -269,6 +314,36 @@ function WisprBar() {
     )
   }
 
+  /**
+   * Wraps up a recording the previews already heard: decode what is left of it,
+   * then tidy those words. Running the encoder over the whole clip again is what
+   * made a release cost seconds, and it repeats work the previews did while the
+   * key was held. The stitched words are slightly rougher at the joins, which is
+   * the price of answering before the last syllable has finished decaying.
+   */
+  async function finishStreamed(recording: Recording): Promise<EngineResult> {
+    const tailStart = Date.now()
+    await typeTail(
+      recording.samples,
+      recording.sampleRate,
+      recording.durationSeconds,
+      0.4,
+    )
+    const tailMs = Date.now() - tailStart
+    const cost = liveCostRef.current
+    const result = await polishWords(
+      recording.samples,
+      recording.sampleRate,
+      liveWordsRef.current,
+      cost.wall > 0 ? cost.audio / cost.wall : 0,
+      enterStage,
+    )
+    return {
+      ...result,
+      timings: { ...result.timings, decode: tailMs },
+    }
+  }
+
   async function start() {
     const selected = modeRef.current
     cancelledRef.current = false
@@ -280,6 +355,9 @@ function WisprBar() {
     liveEndRef.current = 0
     liveTextRef.current = ""
     liveBusyRef.current = false
+    liveWordsRef.current = []
+    livePassRef.current = Promise.resolve()
+    liveCostRef.current = { audio: 0, wall: 0 }
     // Holding Right Ctrl means the caret is already where the text belongs, so
     // the bar appears without taking focus and the field keeps the cursor.
     await showBar(triggerRef.current !== "hold")
@@ -299,7 +377,7 @@ function WisprBar() {
 
       liveTimerRef.current = window.setInterval(() => {
         void decodeLiveChunk()
-      }, 3000)
+      }, 2000)
     } catch {
       setCurrentPhase(
         "error",
@@ -352,7 +430,12 @@ function WisprBar() {
     }
 
     try {
-      const result = await transcribe(recording, setProgress, enterStage)
+      // A preview still in flight belongs to this clip, so wait for it rather
+      // than dropping the audio it was decoding.
+      await livePassRef.current
+      const result = liveWordsRef.current.length
+        ? await finishStreamed(recording)
+        : await transcribe(recording, setProgress, enterStage)
       const text = applyCorrections(result.text)
       setTranscript(text)
       const seconds = Math.round(

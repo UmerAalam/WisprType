@@ -136,3 +136,20 @@ export function transcribe(
     { onProgress, onStage },
   )
 }
+
+/**
+ * Tidies words the streamed passes already produced, instead of transcribing the
+ * clip a second time.
+ */
+export function polishWords(
+  samples: Float32Array,
+  sampleRate: number,
+  words: Word[],
+  realtimeFactor: number,
+  onStage?: (stage: Stage) => void,
+): Promise<EngineResult> {
+  return request<EngineResult>(
+    { kind: "polish", samples, sampleRate, words, realtimeFactor },
+    { onStage },
+  )
+}
