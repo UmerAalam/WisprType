@@ -8,7 +8,7 @@
 //! emitting.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 
@@ -23,7 +23,12 @@ const VK_RCONTROL: u32 = 0xA3;
 /// KBDLLHOOKSTRUCT flags bit that separates a release from a press.
 const LLKHF_UP: u32 = 0x80;
 /// A held key repeats WM_KEYDOWN, which must not restart the recording.
-static HELD: AtomicBool = AtomicBool::new(false);
+const REPEAT_WINDOW_MS: u32 = 1000;
+/// Timestamp of the press last forwarded, from KBDLLHOOKSTRUCT. `time` is a
+/// tick counter, so a press can be recognised by distance rather than by
+/// whether a release was ever seen - a latched boolean stays stuck when one is
+/// missed, and that swallows every later press for the rest of the run.
+static LAST_PRESS: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Serialize, Clone, Copy)]
 struct KeyEvent {
@@ -48,17 +53,19 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         let record = unsafe { &*(lparam.0 as *const RawRecord) };
         if record.vk_code == VK_RCONTROL {
             let released = (record.flags & LLKHF_UP) != 0;
+            let repeated =
+                record.time.saturating_sub(LAST_PRESS.load(Ordering::SeqCst)) < REPEAT_WINDOW_MS;
             let sender = SENDER
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
             if released {
-                if HELD.swap(false, Ordering::SeqCst) {
-                    if let Some(tx) = sender.as_ref() {
-                        let _ = tx.try_send(false);
-                    }
+                LAST_PRESS.store(0, Ordering::SeqCst);
+                if let Some(tx) = sender.as_ref() {
+                    let _ = tx.try_send(false);
                 }
-            } else if !HELD.swap(true, Ordering::SeqCst) {
+            } else if !repeated {
+                LAST_PRESS.store(record.time, Ordering::SeqCst);
                 if let Some(tx) = sender.as_ref() {
                     let _ = tx.try_send(true);
                 }
