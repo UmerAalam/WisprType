@@ -3,6 +3,8 @@
   "identifier": "hub-capability",
   "description": "permissions for the hub window, which owns the local database",
   "platforms": ["macOS", "windows", "linux"],
+  "local": true,
+  "remote": { "urls": ["http://localhost:3001"] },
   "windows": ["hub"],
   "permissions": ["core:default", "sql:default", "sql:allow-execute"]
 }
