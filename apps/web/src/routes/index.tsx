@@ -11,6 +11,7 @@ import {
 } from "lucide-react"
 import { AnimatePresence, motion, type Variants } from "motion/react"
 import { useEffect, useRef, useState, type CSSProperties } from "react"
+import { getSetting, setSetting } from "@repo/store"
 
 import { hasSpeech, MicRecorder } from "../lib/audio"
 import {
@@ -134,7 +135,7 @@ function WisprBar() {
   const [transcript, setTranscript] = useState("")
   const [progress, setProgress] = useState(0)
   const [mode, setMode] = useState<Mode>("notes")
-  const [trigger, setTrigger] = useState<Trigger>("hotkey")
+  const [trigger, setTrigger] = useState<Trigger>("hold")
   const [stage, setStage] = useState<Stage | null>(null)
   const [backend, setBackend] = useState("")
   const [stageSeconds, setStageSeconds] = useState(0)
@@ -144,7 +145,7 @@ function WisprBar() {
   const [barOpen, setBarOpen] = useState(() => !isDesktop())
   const phaseRef = useRef<Phase>("warming")
   const modeRef = useRef<Mode>("notes")
-  const triggerRef = useRef<Trigger>("hotkey")
+  const triggerRef = useRef<Trigger>("hold")
   const holdRef = useRef<(down: boolean) => void>(() => {})
   const stopAfterStartRef = useRef(false)
   const recorderRef = useRef<MicRecorder | null>(null)
@@ -171,6 +172,7 @@ function WisprBar() {
   function chooseTrigger(next: Trigger) {
     triggerRef.current = next
     setTrigger(next)
+    void setSetting("dictation_mode", next)
   }
 
   function enterStage(next: Stage) {
@@ -468,6 +470,17 @@ function WisprBar() {
       if (disposed) stop()
       else stopHold = stop
     })
+
+    // Hold-to-talk is the default, but the choice has to survive a restart.
+    // Before this every launch reset to Alt + W, and the hook's events were
+    // discarded on the floor - which looked like a broken hook, not a setting.
+    void getSetting("dictation_mode")
+      .then((saved) => {
+        if (saved !== "hotkey" && saved !== "hold") return
+        triggerRef.current = saved
+        setTrigger(saved)
+      })
+      .catch(() => {})
 
     // Cached before the first dictation so correcting a transcript never waits
     // on the database while the user is waiting to be typed into.
